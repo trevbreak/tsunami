@@ -10,6 +10,8 @@ import {
   getPlaylistSyncState,
   getTracksWithoutBpm,
   updateTrackBpm,
+  replaceFavoriteArtists,
+  replaceFavoriteAlbums,
 } from './db'
 import type { TrackHistoryRow } from './db'
 import {
@@ -20,6 +22,8 @@ import {
   getMixTracks,
   getListeningHistory,
   enrichBpmBatch,
+  getFavoriteArtists,
+  getFavoriteAlbums,
 } from './tidal'
 import type { RawTrack } from './tidal'
 
@@ -141,6 +145,34 @@ async function syncFavorites(
  * This is the native play-frequency/recency signal: a track's tier(s), how many
  * monthly mixes it recurs in, and its rank within each mix. Best-effort.
  */
+/**
+ * Favourite artists + albums. Only used to know which artists the user already
+ * knows (Best Of discovery excludes them), so a failure — e.g. an older
+ * tidal-mcp without these endpoints — is reported and skipped, never fatal.
+ */
+async function syncFavoriteCollections(emit: (event: SyncEvent) => void): Promise<void> {
+  emit({ type: 'progress', phase: 'collections', message: 'Syncing favourite artists & albums…' })
+  try {
+    const [{ artists }, { albums }] = await Promise.all([
+      fetchWithRetry(() => getFavoriteArtists()),
+      fetchWithRetry(() => getFavoriteAlbums()),
+    ])
+    replaceFavoriteArtists(artists)
+    replaceFavoriteAlbums(albums)
+    emit({
+      type: 'progress',
+      phase: 'collections',
+      message: `${artists.length} favourite artists, ${albums.length} favourite albums`,
+    })
+  } catch (err) {
+    emit({
+      type: 'progress',
+      phase: 'collections',
+      message: `Skipped favourite artists/albums: ${err instanceof Error ? err.message : String(err)}`,
+    })
+  }
+}
+
 async function syncHistory(
   emit: (event: SyncEvent) => void
 ): Promise<{ added: number; updated: number }> {
@@ -330,6 +362,8 @@ export async function runQuickSync(
     totalAdded += historyStats.added
     totalUpdated += historyStats.updated
 
+    await syncFavoriteCollections(emit)
+
     completeSyncLog(logId, { tracksAdded: totalAdded, tracksUpdated: totalUpdated })
     emit({
       type: 'done',
@@ -411,6 +445,8 @@ export async function runFullSync(
     const historyStats = await syncHistory(emit)
     totalAdded += historyStats.added
     totalUpdated += historyStats.updated
+
+    await syncFavoriteCollections(emit)
 
     completeSyncLog(logId, { tracksAdded: totalAdded, tracksUpdated: totalUpdated })
 
@@ -509,6 +545,8 @@ export async function runIncrementalSync(
     const historyStats = await syncHistory(emit)
     totalAdded += historyStats.added
     totalUpdated += historyStats.updated
+
+    await syncFavoriteCollections(emit)
 
     completeSyncLog(logId, { tracksAdded: totalAdded, tracksUpdated: totalUpdated })
 

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import TrackCard from './TrackCard'
 import SwapAlternatives from './SwapAlternatives'
 import { MOOD_TITLES, monthYear } from '@/lib/playlistName'
@@ -44,15 +44,37 @@ export default function PlaylistView({
 }: Props) {
   const month = monthYear()
   const computedDefault = externalDefaultTitle ?? (mood ? `${MOOD_TITLES[mood]} · ${month}` : `Tsunami Mix · ${month}`)
-  const [title, setTitle] = useState(computedDefault)
+  const [typedTitle, setTitle] = useState(computedDefault)
   const [editingTitle, setEditingTitle] = useState(false)
   // Keep the default in sync as mood/run config change — but never clobber a
   // name the user has typed themselves.
   const [userEdited, setUserEdited] = useState(false)
+  // Saving a new playlist goes through a confirm step so it can be renamed first.
+  const [confirmingSave, setConfirmingSave] = useState(false)
+  const [draftName, setDraftName] = useState('')
 
-  useEffect(() => {
-    if (!userEdited) setTitle(computedDefault)
-  }, [computedDefault, userEdited])
+  function startSave() {
+    if (saveLabel) {
+      onSave(title) // appending to an existing playlist — nothing to name
+      return
+    }
+    setDraftName(title)
+    setEditingTitle(false)
+    setConfirmingSave(true)
+  }
+
+  function confirmSave(e: React.FormEvent) {
+    e.preventDefault()
+    const name = draftName.trim()
+    if (!name) return
+    setTitle(name)
+    setUserEdited(true)
+    setConfirmingSave(false)
+    onSave(name)
+  }
+
+  // Follow the default as mood/run config change, until the user types a name.
+  const title = userEdited ? typedTitle : computedDefault
 
   const visible = tracks.filter((t) => t.status !== 'rejected')
   const accepted = tracks.filter((t) => t.status === 'accepted')
@@ -133,6 +155,41 @@ export default function PlaylistView({
               {durationDisplay && <span> · <span className="font-semibold text-white">{durationDisplay}</span></span>}
             </p>
 
+            {/* Name confirmation before saving a new playlist */}
+            {confirmingSave && !savedUrl && (
+              <form onSubmit={confirmSave} className="mt-3 flex flex-wrap items-center gap-2">
+                <label htmlFor="save-playlist-name" className="w-full text-[11px] text-zinc-300/90">
+                  Name your playlist, then save it to TIDAL
+                </label>
+                <input
+                  id="save-playlist-name"
+                  autoFocus
+                  onFocus={(e) => e.currentTarget.select()}
+                  value={draftName}
+                  maxLength={120}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Escape') setConfirmingSave(false) }}
+                  className="min-w-0 flex-1 basis-56 rounded-lg border border-white/25 bg-black/35 px-3 py-2 text-sm font-semibold text-white placeholder-zinc-500 focus:border-white/60 focus:outline-none"
+                  placeholder="Playlist name"
+                />
+                <button
+                  type="submit"
+                  disabled={!draftName.trim() || isSaving}
+                  className="rounded-lg px-3.5 py-2 text-xs font-bold transition-transform hover:scale-[1.03] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:scale-100"
+                  style={{ background: accent, color: '#08110f' }}
+                >
+                  Save {accepted.length} track{accepted.length === 1 ? '' : 's'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingSave(false)}
+                  className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10"
+                >
+                  Cancel
+                </button>
+              </form>
+            )}
+
             {/* Actions */}
             <div className="mt-3 flex flex-wrap items-center gap-2">
               {savedUrl ? (
@@ -144,9 +201,9 @@ export default function PlaylistView({
                 >
                   <span>✓</span> Open in TIDAL
                 </a>
-              ) : (
+              ) : confirmingSave ? null : (
                 <button
-                  onClick={() => onSave(title)}
+                  onClick={startSave}
                   disabled={isSaving || !hasAccepted}
                   className="flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold text-black transition-transform hover:scale-[1.03] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:scale-100"
                   style={{ background: hasAccepted ? accent : '#3f3f46', color: hasAccepted ? '#08110f' : '#a1a1aa' }}

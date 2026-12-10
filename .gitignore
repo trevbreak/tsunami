@@ -52,3 +52,4 @@ data/
 /bpm-service/.venv/
 __pycache__/
 *.pyc
+.gstack/

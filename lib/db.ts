@@ -179,6 +179,81 @@ function initSchema(db: Database.Database) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    -- Favourite artists/albums (not just tracks): their artists count as
+    -- "already known" so Best Of discovery never surfaces them.
+    CREATE TABLE IF NOT EXISTS favorite_artists (
+      artist_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      synced_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS favorite_albums (
+      album_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      artist TEXT,
+      artist_id TEXT,
+      synced_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- Best Of: one row per fetched (or pasted) year-end list / thread.
+    CREATE TABLE IF NOT EXISTS bestof_sources (
+      url TEXT PRIMARY KEY,
+      source_id TEXT NOT NULL,
+      year INTEGER NOT NULL,
+      status TEXT NOT NULL,            -- ok | blocked | missing | error | needs-credentials
+      detail TEXT,
+      content_hash TEXT,
+      pasted_text TEXT,
+      album_count INTEGER NOT NULL DEFAULT 0,
+      fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- Albums extracted from each source (one row per album per source).
+    CREATE TABLE IF NOT EXISTS bestof_mentions (
+      source_url TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      year INTEGER NOT NULL,
+      album_key TEXT NOT NULL,
+      artist TEXT NOT NULL,
+      album TEXT NOT NULL,
+      rank INTEGER,
+      endorsements INTEGER NOT NULL DEFAULT 1,
+      genre TEXT,
+      subgenre TEXT,
+      PRIMARY KEY (source_url, album_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_bestof_mentions_year ON bestof_mentions(year);
+
+    -- TIDAL resolution cache for extracted albums (album_key = normalised artist|album).
+    CREATE TABLE IF NOT EXISTS bestof_albums (
+      album_key TEXT NOT NULL,
+      year INTEGER NOT NULL,
+      status TEXT NOT NULL,            -- resolved | unresolved
+      tidal_album_id TEXT,
+      artist_id TEXT,
+      artist TEXT,
+      title TEXT,
+      cover_url TEXT,
+      release_date TEXT,
+      resolved_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (album_key, year)
+    );
+
+    -- TIDAL "similar artists" of the user's most-played artists (taste signal
+    -- for Best Of). One row per (seed, similar) pair; refreshed weekly.
+    CREATE TABLE IF NOT EXISTS taste_similar_artists (
+      seed_artist_id TEXT NOT NULL,
+      seed_name TEXT NOT NULL,
+      artist_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      synced_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (seed_artist_id, artist_id)
+    );
+    CREATE TABLE IF NOT EXISTS taste_similar_seeds (
+      seed_artist_id TEXT PRIMARY KEY,
+      synced_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_tracks_bpm ON tracks(bpm);
     CREATE INDEX IF NOT EXISTS idx_feedback_track ON feedback_events(track_id);
     CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
@@ -213,6 +288,9 @@ function migrateAddedColumns(db: Database.Database) {
   if (!thave.has('album_id')) db.exec('ALTER TABLE tracks ADD COLUMN album_id TEXT')
   if (!thave.has('artist_id')) db.exec('ALTER TABLE tracks ADD COLUMN artist_id TEXT')
   if (!thave.has('copyright')) db.exec('ALTER TABLE tracks ADD COLUMN copyright TEXT')
+
+  const scols = db.prepare("PRAGMA table_info(bestof_sources)").all() as Array<{ name: string }>
+  if (!scols.some((c) => c.name === 'label')) db.exec('ALTER TABLE bestof_sources ADD COLUMN label TEXT')
 }
 
 export function upsertTrack(track: {
@@ -617,4 +695,229 @@ export function getFeaturesCount(): { enriched: number; total: number } {
   const enriched = (db.prepare('SELECT COUNT(*) n FROM track_features').get() as { n: number }).n
   const total = (db.prepare('SELECT COUNT(*) n FROM tracks').get() as { n: number }).n
   return { enriched, total }
+}
+
+// ---------- Favourite artists / albums ----------
+
+export function replaceFavoriteArtists(rows: Array<{ id: string; name: string }>): void {
+  const db = getDb()
+  const ins = db.prepare('INSERT OR REPLACE INTO favorite_artists (artist_id, name) VALUES (?, ?)')
+  db.transaction(() => {
+    db.exec('DELETE FROM favorite_artists')
+    for (const r of rows) ins.run(normalizeId(r.id), r.name)
+  })()
+}
+
+export function replaceFavoriteAlbums(
+  rows: Array<{ id: string; title: string; artist: string | null; artist_id: string | null }>
+): void {
+  const db = getDb()
+  const ins = db.prepare(
+    'INSERT OR REPLACE INTO favorite_albums (album_id, title, artist, artist_id) VALUES (?, ?, ?, ?)'
+  )
+  db.transaction(() => {
+    db.exec('DELETE FROM favorite_albums')
+    for (const r of rows) {
+      ins.run(normalizeId(r.id), r.title, r.artist, r.artist_id ? normalizeId(r.artist_id) : null)
+    }
+  })()
+}
+
+/**
+ * Everything that counts as "already known" for discovery: artist IDs and
+ * names from the synced library (favourites, playlists, history mixes), the
+ * favourite artist/album collections, plus every known track ID and every
+ * track the user has rejected.
+ */
+export function getKnownMusic(): {
+  artistIds: Set<string>
+  artistNames: string[]
+  trackIds: Set<string>
+  rejectedTrackIds: Set<string>
+} {
+  const db = getDb()
+  const artistIds = new Set<string>()
+  const artistNames: string[] = []
+  const lib = db.prepare('SELECT DISTINCT artist, artist_id FROM tracks').all() as Array<{
+    artist: string; artist_id: string | null
+  }>
+  for (const r of lib) {
+    if (r.artist_id) artistIds.add(normalizeId(r.artist_id))
+    artistNames.push(r.artist)
+  }
+  for (const r of db.prepare('SELECT artist_id, name FROM favorite_artists').all() as Array<{ artist_id: string; name: string }>) {
+    artistIds.add(r.artist_id)
+    artistNames.push(r.name)
+  }
+  for (const r of db.prepare('SELECT artist, artist_id FROM favorite_albums').all() as Array<{ artist: string | null; artist_id: string | null }>) {
+    if (r.artist_id) artistIds.add(r.artist_id)
+    if (r.artist) artistNames.push(r.artist)
+  }
+  const trackIds = new Set(
+    (db.prepare('SELECT id FROM tracks').all() as Array<{ id: string }>).map((r) => r.id)
+  )
+  const rejectedTrackIds = new Set(
+    (db.prepare("SELECT DISTINCT track_id FROM feedback_events WHERE action = 'reject'").all() as Array<{ track_id: string }>)
+      .map((r) => normalizeId(r.track_id))
+  )
+  return { artistIds, artistNames, trackIds, rejectedTrackIds }
+}
+
+// ---------- Best Of: sources, mentions, resolution cache ----------
+
+export interface BestOfSourceRow {
+  url: string
+  source_id: string
+  year: number
+  status: string
+  detail: string | null
+  content_hash: string | null
+  pasted_text: string | null
+  album_count: number
+  fetched_at: string
+  /** Display name for discovered / user-added lists (e.g. "Pitchfork"). */
+  label: string | null
+}
+
+export function getBestOfSources(year: number): BestOfSourceRow[] {
+  return getDb()
+    .prepare('SELECT * FROM bestof_sources WHERE year = ?')
+    .all(year) as BestOfSourceRow[]
+}
+
+export function upsertBestOfSource(
+  row: Omit<BestOfSourceRow, 'fetched_at' | 'album_count' | 'label'> & { album_count?: number; label?: string | null }
+): void {
+  getDb().prepare(`
+    INSERT INTO bestof_sources (url, source_id, year, status, detail, content_hash, pasted_text, album_count, label, fetched_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+    ON CONFLICT(url) DO UPDATE SET
+      source_id = excluded.source_id, year = excluded.year, status = excluded.status,
+      detail = excluded.detail, content_hash = excluded.content_hash,
+      pasted_text = COALESCE(excluded.pasted_text, bestof_sources.pasted_text),
+      label = COALESCE(excluded.label, bestof_sources.label),
+      album_count = excluded.album_count, fetched_at = excluded.fetched_at
+  `).run(
+    row.url, row.source_id, row.year, row.status, row.detail, row.content_hash,
+    row.pasted_text, row.album_count ?? 0, row.label ?? null
+  )
+}
+
+/** Register a list found elsewhere (e.g. linked from Reddit) if it isn't known yet. */
+export function addDiscoveredSource(url: string, year: number, label: string): boolean {
+  const res = getDb().prepare(`
+    INSERT INTO bestof_sources (url, source_id, year, status, detail, label, fetched_at)
+    VALUES (?, 'discovered', ?, 'pending', NULL, ?, datetime('now', '-1 year'))
+    ON CONFLICT(url) DO UPDATE SET label = excluded.label WHERE bestof_sources.source_id = 'discovered'
+  `).run(url, year, label)
+  return res.changes > 0
+}
+
+export interface BestOfMention {
+  source_url: string
+  source_id: string
+  year: number
+  album_key: string
+  artist: string
+  album: string
+  rank: number | null
+  endorsements: number
+  genre: string | null
+  subgenre: string | null
+}
+
+export function replaceBestOfMentions(sourceUrl: string, mentions: BestOfMention[]): void {
+  const db = getDb()
+  const ins = db.prepare(`
+    INSERT OR REPLACE INTO bestof_mentions
+      (source_url, source_id, year, album_key, artist, album, rank, endorsements, genre, subgenre)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `)
+  db.transaction(() => {
+    db.prepare('DELETE FROM bestof_mentions WHERE source_url = ?').run(sourceUrl)
+    for (const m of mentions) {
+      ins.run(m.source_url, m.source_id, m.year, m.album_key, m.artist, m.album, m.rank,
+        m.endorsements, m.genre, m.subgenre)
+    }
+  })()
+}
+
+export function getBestOfMentions(year: number): BestOfMention[] {
+  return getDb()
+    .prepare('SELECT * FROM bestof_mentions WHERE year = ?')
+    .all(year) as BestOfMention[]
+}
+
+export interface BestOfAlbumRow {
+  album_key: string
+  year: number
+  status: 'resolved' | 'unresolved'
+  tidal_album_id: string | null
+  artist_id: string | null
+  artist: string | null
+  title: string | null
+  cover_url: string | null
+  release_date: string | null
+}
+
+export function getBestOfAlbum(albumKey: string, year: number): BestOfAlbumRow | null {
+  return (getDb()
+    .prepare('SELECT * FROM bestof_albums WHERE album_key = ? AND year = ?')
+    .get(albumKey, year) as BestOfAlbumRow | undefined) ?? null
+}
+
+export function upsertBestOfAlbum(row: BestOfAlbumRow): void {
+  getDb().prepare(`
+    INSERT OR REPLACE INTO bestof_albums
+      (album_key, year, status, tidal_album_id, artist_id, artist, title, cover_url, release_date, resolved_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+  `).run(
+    row.album_key, row.year, row.status, row.tidal_album_id, row.artist_id, row.artist,
+    row.title, row.cover_url, row.release_date
+  )
+}
+
+export function getBestOfAlbumByTidalId(tidalAlbumId: string, year: number): BestOfAlbumRow | null {
+  return (getDb()
+    .prepare("SELECT * FROM bestof_albums WHERE tidal_album_id = ? AND year = ? AND status = 'resolved'")
+    .get(normalizeId(tidalAlbumId), year) as BestOfAlbumRow | undefined) ?? null
+}
+
+// ---------- Taste similarity (similar artists of the user's top artists) ----------
+
+/** Seeds whose similar-artist list is missing or older than `maxAgeDays`. */
+export function getStaleSimilarSeeds(seedIds: string[], maxAgeDays = 7): string[] {
+  const fresh = new Set(
+    (getDb()
+      .prepare(`SELECT seed_artist_id FROM taste_similar_seeds WHERE synced_at > datetime('now', ?)`)
+      .all(`-${maxAgeDays} days`) as Array<{ seed_artist_id: string }>)
+      .map((r) => r.seed_artist_id)
+  )
+  return seedIds.filter((id) => !fresh.has(id))
+}
+
+export function replaceSimilarArtists(
+  seed: { id: string; name: string },
+  similar: Array<{ id: string; name: string }>
+): void {
+  const db = getDb()
+  const ins = db.prepare(
+    'INSERT OR REPLACE INTO taste_similar_artists (seed_artist_id, seed_name, artist_id, name) VALUES (?, ?, ?, ?)'
+  )
+  db.transaction(() => {
+    db.prepare('DELETE FROM taste_similar_artists WHERE seed_artist_id = ?').run(seed.id)
+    for (const a of similar) ins.run(seed.id, seed.name, normalizeId(a.id), a.name)
+    db.prepare("INSERT OR REPLACE INTO taste_similar_seeds (seed_artist_id, synced_at) VALUES (?, datetime('now'))").run(seed.id)
+  })()
+}
+
+/** All cached similar artists for the given seeds: (similar name, seed name) pairs. */
+export function getSimilarArtistPairs(seedIds: string[]): Array<{ name: string; artist_id: string; seed_name: string }> {
+  if (seedIds.length === 0) return []
+  return getDb()
+    .prepare(
+      `SELECT name, artist_id, seed_name FROM taste_similar_artists
+       WHERE seed_artist_id IN (${seedIds.map(() => '?').join(',')})`
+    )
+    .all(...seedIds) as Array<{ name: string; artist_id: string; seed_name: string }>
 }
