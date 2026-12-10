@@ -64,7 +64,15 @@ export default function TrackCard({ track, index, isSwapping = false, onAccept, 
 
         {/* Track info */}
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold text-white leading-tight">{track.title}</p>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <p className="truncate text-sm font-semibold text-white leading-tight">{track.title}</p>
+            {track.genre && (
+              <span className="shrink-0 rounded-full bg-white/10 px-1.5 py-px text-[10px] font-semibold capitalize text-white/75">{track.genre}</span>
+            )}
+            {track.is_new_artist && (
+              <span className="shrink-0 rounded-full bg-emerald-400/15 px-1.5 py-px text-[10px] font-semibold text-emerald-300">New artist</span>
+            )}
+          </div>
           <p className="truncate text-xs text-white/65 mt-0.5">
             {track.artist}
             {track.album && <span className="text-white/40"> · {track.album}</span>}
@@ -73,6 +81,16 @@ export default function TrackCard({ track, index, isSwapping = false, onAccept, 
             <p className="truncate text-[11px] text-white/55 mt-1 italic">{track.reason}</p>
           )}
         </div>
+
+        {/* TIDAL popularity (Best Of) */}
+        {track.popularity != null && (
+          <div className="hidden shrink-0 flex-col items-end gap-1 sm:flex" title={`TIDAL popularity ${track.popularity}/100`}>
+            <span className="text-[10px] text-white/50">popularity</span>
+            <div className="h-1 w-16 rounded-full bg-white/10">
+              <div className="h-1 rounded-full" style={{ width: `${Math.max(4, Math.min(100, track.popularity))}%`, background: 'linear-gradient(90deg,#38bdf8,#a855f7)' }} />
+            </div>
+          </div>
+        )}
 
         {/* Duration */}
         {track.duration ? (

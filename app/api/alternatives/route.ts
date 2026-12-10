@@ -2,10 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { dbExists, getTracksByIds } from '@/lib/db'
 import { recommend } from '@/lib/recommender'
 import { getBatchRecommendations } from '@/lib/tidal'
+import { bestOfAlternatives } from '@/lib/bestof/pipeline'
 import type { AlternativesRequest, Track } from '@/types'
 
 export const runtime = 'nodejs'
-export const maxDuration = 30
+export const maxDuration = 60
 
 const MAX_ALTERNATIVES = 5
 const BPM_TOL = 8
@@ -19,12 +20,29 @@ const BPM_TOL = 8
  *    neighbours so suggestions match that part of the playlist.
  */
 export async function POST(req: NextRequest) {
-  const { mode, removedTrackId, neighborIds = [], excludeIds = [], runConfig } =
-    (await req.json()) as AlternativesRequest
+  let body: AlternativesRequest
+  try {
+    body = (await req.json()) as AlternativesRequest
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body', alternatives: [] }, { status: 400 })
+  }
+  const { mode, removedTrackId, neighborIds = [], excludeIds = [], runConfig, bestOf } = body
 
   const exclude = new Set<string>([...excludeIds, removedTrackId].map(String))
 
   try {
+    if (mode === 'bestof' && bestOf) {
+      // Same album's next most popular tracks, then next-ranked new albums in the genre.
+      const alternatives = await bestOfAlternatives({
+        cfg: bestOf.config,
+        albumId: bestOf.albumId,
+        genre: bestOf.genre,
+        excludeIds: [...exclude],
+        excludeAlbumIds: bestOf.excludeAlbumIds,
+        max: MAX_ALTERNATIVES,
+      })
+      return NextResponse.json({ alternatives })
+    }
     if (mode === 'run') {
       const alternatives = runAlternatives(removedTrackId, exclude, runConfig)
       return NextResponse.json({ alternatives })

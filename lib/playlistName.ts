@@ -4,7 +4,7 @@
  * mode so the user rarely needs to retype — and never sees the raw run-config
  * string ("5 km at 5:00/km (158 BPM)") as a playlist name.
  */
-import type { Mood, RunConfig } from '@/types'
+import type { BestOfConfig, Mood, RunConfig } from '@/types'
 
 export const MOOD_TITLES: Record<Mood, string> = {
   romance: 'Tender Moments',
@@ -32,12 +32,20 @@ function runPrefix(config: RunConfig): string {
 }
 
 export function defaultPlaylistName(opts: {
-  mode: 'create' | 'enhance' | 'run'
+  mode: 'create' | 'enhance' | 'run' | 'bestof'
   mood?: Mood | null
   runConfig?: RunConfig | null
   enhanceTitle?: string | null
+  bestOfConfig?: BestOfConfig | null
 }): string {
   const month = monthYear()
+  if (opts.mode === 'bestof' && opts.bestOfConfig) {
+    const { year, genres } = opts.bestOfConfig
+    const label = genres.length === 1
+      ? genres[0].replace(/(^|[\s-])\w/g, (m) => m.toUpperCase()).replace('R&b', 'R&B')
+      : 'Mixed'
+    return `Best of ${year} · ${label}`
+  }
   if (opts.mode === 'run' && opts.runConfig) {
     return `${runPrefix(opts.runConfig)} · ${month}`
   }

@@ -10,7 +10,9 @@ import { anthropic } from './claude'
 import { getTracksWithoutFeatures, upsertTrackFeatures } from './db'
 import type { TrackFeatures } from './db'
 
-const MODEL = 'claude-sonnet-4-6'
+// Cheapest current model: bulk classification doesn't need a bigger one, and
+// ~2.3k tracks costs cents on Haiku vs a few dollars on Sonnet.
+const MODEL = 'claude-haiku-5-5'
 const BATCH_SIZE = 25
 
 // Static system prompt → prompt-cached so each batch reuses it cheaply.
@@ -75,7 +77,9 @@ async function classifyBatch(
 
   const response = await anthropic.messages.create({
     model: MODEL,
-    max_tokens: 4096,
+    max_tokens: 8000,
+    // Haiku 5.5 thinks by default; classification needs little reasoning.
+    output_config: { effort: 'low' },
     system: [{ type: 'text', text: ENRICH_SYSTEM, cache_control: { type: 'ephemeral' } }],
     messages: [{ role: 'user', content: `Classify these ${batch.length} tracks:\n${list}` }],
   })

@@ -8,11 +8,12 @@ import MoodSelector from '@/components/MoodSelector'
 import GeneratingView from '@/components/GeneratingView'
 import PlaylistPicker from '@/components/PlaylistPicker'
 import RunnerConfig from '@/components/RunnerConfig'
+import BestOfConfig from '@/components/BestOfConfig'
 import { defaultPlaylistName } from '@/lib/playlistName'
-import type { ExistingPlaylist, Message, Mood, PlaylistTrack, RunConfig, StreamEvent, Track } from '@/types'
+import type { BestOfConfig as BestOfCfg, ExistingPlaylist, Message, Mood, PlaylistTrack, RunConfig, StreamEvent, Track } from '@/types'
 
 type AppStatus = 'checking' | 'disconnected' | 'connected'
-type AppMode = 'create' | 'enhance' | 'run'
+type AppMode = 'create' | 'enhance' | 'run' | 'bestof'
 
 function formatEta(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return ''
@@ -48,6 +49,9 @@ export default function Home() {
   // Run mode
   const [runConfig, setRunConfig] = useState<RunConfig | null>(null)
 
+  // Best Of mode — config survives "Back to setup" so settings are restored.
+  const [bestOfConfig, setBestOfConfig] = useState<BestOfCfg | null>(null)
+
   // Enhance mode
   const [targetPlaylist, setTargetPlaylist] = useState<ExistingPlaylist | null>(null)
   const [playlistTracks, setPlaylistTracks] = useState<Array<{ id: string; title: string; artist: string; cover_url?: string; url?: string }>>([])
@@ -57,6 +61,7 @@ export default function Home() {
   // Shared generation state
   const [isGenerating, setIsGenerating] = useState(false)
   const [statusPhase, setStatusPhase] = useState<string>('favorites')
+  const [statusDetail, setStatusDetail] = useState('')
   const [error, setError] = useState('')
   const [tracks, setTracks] = useState<PlaylistTrack[]>([])
 
@@ -253,6 +258,14 @@ export default function Home() {
           neighborIds,
           excludeIds,
           runConfig: mode === 'run' ? runConfig : undefined,
+          bestOf: mode === 'bestof' && bestOfConfig
+            ? {
+                config: bestOfConfig,
+                albumId: tracks.find((t) => t.tidal_id === tidalId)?.album_id,
+                genre: tracks.find((t) => t.tidal_id === tidalId)?.genre,
+                excludeAlbumIds: [...new Set(tracks.map((t) => t.album_id).filter((id): id is string => !!id))],
+              }
+            : undefined,
         }),
       })
       const data = await res.json()
@@ -416,6 +429,37 @@ export default function Home() {
     }
   }
 
+  // ---------- BEST OF mode ----------
+
+  async function runBestOf(cfg: BestOfCfg) {
+    setBestOfConfig(cfg)
+    setIsGenerating(true)
+    setStatusPhase('sources')
+    setStatusDetail('')
+    setError('')
+    setSavedUrl('')
+
+    const acceptedIds = tracks.filter((t) => t.status === 'accepted').map((t) => t.tidal_id)
+    const rejectedIds = tracks.filter((t) => t.status === 'rejected').map((t) => t.tidal_id)
+
+    try {
+      const res = await fetch('/api/bestof', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config: cfg, acceptedIds, rejectedIds }),
+      })
+      if (!res.body || !res.headers.get('content-type')?.includes('text/event-stream')) {
+        const data = await res.json().catch(() => ({}))
+        throw new Error(data.error ?? `Request failed (${res.status})`)
+      }
+      await consumeStream(res.body)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setIsGenerating(false)
+    }
+  }
+
   // ---------- Shared stream consumer ----------
 
   async function consumeStream(body: ReadableStream<Uint8Array>, defaultStatus: 'pending' | 'accepted' = 'pending') {
@@ -432,7 +476,7 @@ export default function Home() {
         if (!line.startsWith('data: ')) continue
         try {
           const event: StreamEvent = JSON.parse(line.slice(6))
-          if (event.type === 'status') setStatusPhase(event.phase)
+          if (event.type === 'status') { setStatusPhase(event.phase); setStatusDetail(event.message) }
           else if (event.type === 'tracks') mergeIncomingTracks(event.tracks, defaultStatus)
           else if (event.type === 'error') setError(event.message)
         } catch {}
@@ -576,7 +620,7 @@ export default function Home() {
           <div className="flex flex-col gap-6">
             {/* Mode switcher */}
             <div className="flex gap-1.5 rounded-2xl border border-white/12 bg-white/5 p-1.5 backdrop-blur">
-              {(['create', 'enhance', 'run'] as AppMode[]).map((m) => (
+              {(['create', 'enhance', 'run', 'bestof'] as AppMode[]).map((m) => (
                 <button
                   key={m}
                   onClick={() => setMode(m)}
@@ -585,7 +629,7 @@ export default function Home() {
                     ? { background: 'linear-gradient(135deg,#38bdf8,#a855f7)', color: '#fff', boxShadow: '0 8px 22px -8px rgba(168,85,247,0.7)' }
                     : { color: 'rgba(255,255,255,0.6)' }}
                 >
-                  {m === 'create' ? '✨ New Playlist' : m === 'enhance' ? '🎵 Enhance Existing' : '🏃 Run'}
+                  {m === 'create' ? '✨ New Playlist' : m === 'enhance' ? '🎵 Enhance Existing' : m === 'run' ? '🏃 Run' : '🏆 Best Of'}
                 </button>
               ))}
             </div>
@@ -595,7 +639,7 @@ export default function Home() {
               <PlaylistView
                 tracks={tracks}
                 mood={selectedMood}
-                defaultTitle={defaultPlaylistName({ mode, mood: selectedMood, runConfig, enhanceTitle: targetPlaylist?.title })}
+                defaultTitle={defaultPlaylistName({ mode, mood: selectedMood, runConfig, enhanceTitle: targetPlaylist?.title, bestOfConfig })}
                 onUpdateStatus={updateTrackStatus}
                 onRequestSwap={requestAlternatives}
                 swapForId={swapForId}
@@ -620,7 +664,36 @@ export default function Home() {
 
             {/* Dynamic middle section */}
             {isGenerating ? (
-              <GeneratingView phase={statusPhase} />
+              <GeneratingView phase={statusPhase} mode={mode === 'bestof' ? 'bestof' : 'default'} detail={mode === 'bestof' ? statusDetail : undefined} />
+            ) : mode === 'bestof' ? (
+              /* Best Of mode UI */
+              hasPlaylist ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => { setTracks([]); setAltImpressions(new Map()); setSavedUrl(''); closeSwap() }}
+                    className="text-xs text-white/50 hover:text-white transition-colors"
+                  >
+                    ← Back to setup
+                  </button>
+                  <span className="text-xs text-white/30">·</span>
+                  <span className="text-xs text-white/70">
+                    Best of {bestOfConfig?.year} · {bestOfConfig?.novelty === 'artist' ? 'new artists only' : 'new tracks only'}
+                  </span>
+                  {bestOfConfig && (
+                    <>
+                      <span className="text-xs text-white/30">·</span>
+                      <button
+                        onClick={() => runBestOf(bestOfConfig)}
+                        className="text-xs text-white/50 hover:text-white transition-colors"
+                      >
+                        ↻ Regenerate
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <BestOfConfig initial={bestOfConfig} onGenerate={runBestOf} />
+              )
             ) : mode === 'run' ? (
               /* Run mode UI */
               hasPlaylist ? (
@@ -695,7 +768,7 @@ export default function Home() {
             )}
 
             {/* Feedback bar — hidden when no context to generate from yet */}
-            {!(isEnhanceMode && !targetPlaylist && !hasPlaylist) && !(mode === 'run' && !hasPlaylist) && (
+            {mode !== 'bestof' && !(isEnhanceMode && !targetPlaylist && !hasPlaylist) && !(mode === 'run' && !hasPlaylist) && (
               <FeedbackBar
                 onSend={mode === 'run' ? runRun : isEnhanceMode ? runEnhance : runGenerate}
                 onRegenerate={() => mode === 'run' ? runRun() : isEnhanceMode ? runEnhance() : runGenerate()}

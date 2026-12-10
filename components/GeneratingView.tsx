@@ -2,7 +2,17 @@
 
 interface Props {
   phase: string
+  /** Best Of uses its own phases (lists → taste → TIDAL). */
+  mode?: 'default' | 'bestof'
+  /** Live progress detail from the server, shown under the headline. */
+  detail?: string
 }
+
+const BESTOF_PHASES = [
+  { id: 'sources', label: 'Reading year-end lists' },
+  { id: 'matching', label: 'Matching albums to your taste' },
+  { id: 'resolving', label: 'Finding them on TIDAL' },
+]
 
 const PHASES = [
   { id: 'favorites', label: 'Reading your music taste' },
@@ -31,14 +41,18 @@ function Equalizer() {
   )
 }
 
-export default function GeneratingView({ phase }: Props) {
-  const currentIdx = PHASES.findIndex((p) => p.id === phase)
+export default function GeneratingView({ phase, mode = 'default', detail }: Props) {
+  const phases = mode === 'bestof' ? BESTOF_PHASES : PHASES
+  const currentIdx = phases.findIndex((p) => p.id === phase)
 
   const messages: Record<string, string> = {
     favorites: 'Tuning into your musical taste…',
     playlists: 'Checking what you already have…',
     discovering: 'Exploring the music universe…',
     curating: 'Handpicking tracks just for you…',
+    sources: 'Reading the year-end lists…',
+    matching: 'Matching albums to your taste…',
+    resolving: 'Finding new-to-you albums on TIDAL…',
   }
 
   const message = messages[phase] ?? 'Finding your perfect tracks…'
@@ -50,13 +64,15 @@ export default function GeneratingView({ phase }: Props) {
         <Equalizer />
         <div className="flex-1 min-w-0">
           <p className="text-sm font-semibold text-white">{message}</p>
-          <p className="text-xs text-white/50 mt-0.5">Usually takes 10–20 seconds</p>
+          <p className="text-xs text-white/50 mt-0.5 truncate">
+            {detail || (mode === 'bestof' ? 'First run reads every list (about a minute); later runs use the cache' : 'Usually takes 10–20 seconds')}
+          </p>
         </div>
       </div>
 
       {/* Phase stepper */}
       <div className="border-t border-white/10 px-5 py-3 flex flex-col gap-2">
-        {PHASES.map((p, i) => {
+        {phases.map((p, i) => {
           const isDone = currentIdx > i
           const isCurrent = currentIdx === i
           return (

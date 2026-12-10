@@ -224,3 +224,45 @@ export interface HistoryMix {
 export async function getListeningHistory(): Promise<{ history_mixes: HistoryMix[]; warning?: string }> {
   return tidalFetch('/api/history')
 }
+
+// ---------- Album search / album tracks / favourite collections (Best Of) ----------
+
+export interface RawAlbum {
+  id: string
+  title: string
+  artist: string
+  artist_id?: string | null
+  release_date?: string | null
+  num_tracks?: number
+  popularity?: number | null
+  cover_url?: string | null
+  url?: string
+}
+
+export async function searchAlbums(query: string, limit = 5): Promise<RawAlbum[]> {
+  const data = await tidalFetch(`/api/search/albums?q=${encodeURIComponent(query)}&limit=${limit}`)
+  const items: RawAlbum[] = data?.results?.albums?.items ?? []
+  return items.map((a) => ({ ...a, id: String(a.id) }))
+}
+
+export async function getAlbumTracks(
+  albumId: string
+): Promise<{ album: RawAlbum; tracks: RawTrack[] }> {
+  return tidalFetch(`/api/albums/${encodeURIComponent(albumId)}/tracks`)
+}
+
+export async function getFavoriteArtists(): Promise<{ artists: Array<{ id: string; name: string }> }> {
+  return tidalFetch('/api/favorites/artists')
+}
+
+export async function getFavoriteAlbums(): Promise<{
+  albums: Array<{ id: string; title: string; artist: string | null; artist_id: string | null }>
+}> {
+  return tidalFetch('/api/favorites/albums')
+}
+
+export async function getSimilarArtists(
+  artistId: string
+): Promise<{ similar: Array<{ id: string; name: string }> }> {
+  return tidalFetch(`/api/artists/${encodeURIComponent(artistId)}/similar`)
+}
